@@ -3,96 +3,176 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>YouTube Shorts Generator</title>
+  <title>YouTube Toolkit</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div class="page">
-    <header class="topbar">
+  <div class="app-shell">
+    <nav class="sidebar">
       <div class="brand">
-        <span class="brand-mark">✂︎</span>
-        <span class="brand-name">Shorts Generator</span>
+        <span class="brand-mark">▶</span>
+        <span class="brand-name">YT Toolkit</span>
       </div>
-      <div class="brand-sub">upload your recordings → YouTube Shorts</div>
-    </header>
 
-    <main class="layout">
-      <!-- LEFT: run panel -->
-      <section class="panel run-panel">
-        <h1>Generate Shorts</h1>
-        <p class="muted">Upload your recordings and run the pipeline. Transcription runs locally; the LLM only sees the transcript.</p>
+      <button type="button" class="nav-item active" data-view="shorts">
+        <span class="nav-item-icon">✂︎</span>
+        <span class="nav-item-label">Shorts Generator</span>
+      </button>
 
-        <form id="run-form">
-          <div class="upload-field">
-            <div class="upload-label">
-              <span>Full recording</span>
-              <span class="upload-optional">optional</span>
+      <button type="button" class="nav-item" data-view="chapters">
+        <span class="nav-item-icon">🔖</span>
+        <span class="nav-item-label">Chapter Generator</span>
+      </button>
+    </nav>
+
+    <div class="view-container">
+      <!-- ================= SHORTS SERVICE ================= -->
+      <section id="view-shorts" class="service-view active">
+        <header class="view-header">
+          <h1>Shorts Generator</h1>
+          <p class="muted">Upload your recordings and run the pipeline. Transcription runs locally; the LLM only sees the transcript.</p>
+        </header>
+
+        <main class="layout">
+          <!-- LEFT: run panel -->
+          <section class="panel run-panel">
+            <form id="run-form">
+              <div class="upload-field">
+                <div class="upload-label">
+                  <span>Full recording</span>
+                  <span class="upload-optional">optional</span>
+                </div>
+                <p class="upload-hint">Screen + webcam + audio combined, or just a mic recording. Only its <strong>audio track</strong> is used.</p>
+                <label class="dropzone" for="audio-input" id="audio-drop">
+                  <span class="dropzone-icon">🎙️</span>
+                  <span class="dropzone-text" id="audio-filename">Click or drag a file here</span>
+                </label>
+                <input type="file" id="audio-input" accept="video/*,audio/*" class="sr-only">
+              </div>
+
+              <div class="upload-field">
+                <div class="upload-label"><span>Screen capture</span></div>
+                <label class="dropzone" for="screen-input" id="screen-drop">
+                  <span class="dropzone-icon">🖥️</span>
+                  <span class="dropzone-text" id="screen-filename">Click or drag a file here</span>
+                </label>
+                <input type="file" id="screen-input" accept="video/*" required class="sr-only">
+              </div>
+
+              <div class="upload-field">
+                <div class="upload-label"><span>Webcam</span></div>
+                <label class="dropzone" for="camera-input" id="camera-drop">
+                  <span class="dropzone-icon">🎥</span>
+                  <span class="dropzone-text" id="camera-filename">Click or drag a file here</span>
+                </label>
+                <input type="file" id="camera-input" accept="video/*" required class="sr-only">
+              </div>
+
+              <button type="submit" id="run-btn" class="btn-primary" disabled>
+                Generate Shorts
+              </button>
+            </form>
+
+            <div class="config-summary">
+              <div class="config-row"><span>Model</span><span id="cfg-model">…</span></div>
+              <div class="config-row"><span>Transcription</span><span id="cfg-whisper">…</span></div>
+              <div class="config-row"><span>Shorts per video</span><span id="cfg-num-shorts">…</span></div>
+              <div class="config-row"><span>Config file</span><span>config/settings.yaml</span></div>
             </div>
-            <p class="upload-hint">Screen + webcam + audio combined, or just a mic recording. Only its <strong>audio track</strong> is used.</p>
-            <label class="dropzone" for="audio-input" id="audio-drop">
-              <span class="dropzone-icon">🎙️</span>
-              <span class="dropzone-text" id="audio-filename">Click or drag a file here</span>
-            </label>
-            <input type="file" id="audio-input" accept="video/*,audio/*" class="sr-only">
-          </div>
+          </section>
 
-          <div class="upload-field">
-            <div class="upload-label"><span>Screen capture</span></div>
-            <label class="dropzone" for="screen-input" id="screen-drop">
-              <span class="dropzone-icon">🖥️</span>
-              <span class="dropzone-text" id="screen-filename">Click or drag a file here</span>
-            </label>
-            <input type="file" id="screen-input" accept="video/*" required class="sr-only">
-          </div>
+          <!-- RIGHT: progress + results -->
+          <section class="panel results-panel">
+            <div id="status-block" class="status-block hidden">
+              <div class="status-row">
+                <span id="status-spinner" class="spinner"></span>
+                <span id="status-message">Idle</span>
+              </div>
+              <div class="status-bar"><div id="status-bar-fill" class="status-bar-fill"></div></div>
+            </div>
 
-          <div class="upload-field">
-            <div class="upload-label"><span>Webcam</span></div>
-            <label class="dropzone" for="camera-input" id="camera-drop">
-              <span class="dropzone-icon">🎥</span>
-              <span class="dropzone-text" id="camera-filename">Click or drag a file here</span>
-            </label>
-            <input type="file" id="camera-input" accept="video/*" required class="sr-only">
-          </div>
+            <div id="error-block" class="error-block hidden"></div>
 
-          <button type="submit" id="run-btn" class="btn-primary" disabled>
-            Generate Shorts
-          </button>
-        </form>
+            <div id="empty-state" class="empty-state">
+              <div class="empty-icon">🎬</div>
+              <p>Your generated Shorts will appear here.</p>
+            </div>
 
-        <div class="config-summary">
-          <div class="config-row"><span>Model</span><span id="cfg-model">…</span></div>
-          <div class="config-row"><span>Transcription</span><span id="cfg-whisper">…</span></div>
-          <div class="config-row"><span>Shorts per video</span><span id="cfg-num-shorts">…</span></div>
-          <div class="config-row"><span>Config file</span><span>config/settings.yaml</span></div>
-        </div>
+            <div id="results-grid" class="results-grid hidden"></div>
+          </section>
+        </main>
       </section>
 
-      <!-- RIGHT: progress + results -->
-      <section class="panel results-panel">
-        <div id="status-block" class="status-block hidden">
-          <div class="status-row">
-            <span id="status-spinner" class="spinner"></span>
-            <span id="status-message">Idle</span>
-          </div>
-          <div class="status-bar"><div id="status-bar-fill" class="status-bar-fill"></div></div>
-        </div>
+      <!-- ================= CHAPTERS SERVICE ================= -->
+      <section id="view-chapters" class="service-view">
+        <header class="view-header">
+          <h1>Chapter Generator</h1>
+          <p class="muted">Paste a YouTube video link — captions are read directly when available, otherwise the audio is downloaded and transcribed locally. The LLM only sees the transcript.</p>
+        </header>
 
-        <div id="error-block" class="error-block hidden"></div>
+        <main class="layout">
+          <!-- LEFT: run panel -->
+          <section class="panel run-panel">
+            <form id="chapters-form">
+              <div class="upload-field">
+                <div class="upload-label"><span>YouTube video URL</span></div>
+                <input type="text" id="chapters-url-input" class="text-input" placeholder="https://www.youtube.com/watch?v=..." required>
+              </div>
 
-        <div id="empty-state" class="empty-state">
-          <div class="empty-icon">🎬</div>
-          <p>Your generated Shorts will appear here.</p>
-        </div>
+              <button type="submit" id="chapters-run-btn" class="btn-primary">
+                Generate Chapters
+              </button>
+            </form>
 
-        <div id="results-grid" class="results-grid hidden"></div>
+            <div class="config-summary">
+              <div class="config-row"><span>Model</span><span id="cfg-chapters-model">…</span></div>
+              <div class="config-row"><span>Chapters</span><span id="cfg-chapters-range">…</span></div>
+              <div class="config-row"><span>Config file</span><span>config/settings.yaml</span></div>
+            </div>
+          </section>
+
+          <!-- RIGHT: progress + results -->
+          <section class="panel results-panel">
+            <div id="chapters-status-block" class="status-block hidden">
+              <div class="status-row">
+                <span id="chapters-status-spinner" class="spinner"></span>
+                <span id="chapters-status-message">Idle</span>
+              </div>
+              <div class="status-bar"><div id="chapters-status-bar-fill" class="status-bar-fill"></div></div>
+            </div>
+
+            <div id="chapters-error-block" class="error-block hidden"></div>
+
+            <div id="chapters-empty-state" class="empty-state">
+              <div class="empty-icon">🔖</div>
+              <p>Your generated chapter markers will appear here, ready to paste into the video description.</p>
+            </div>
+
+            <div id="chapters-results" class="chapters-results hidden">
+              <p class="chapters-video-title" id="chapters-video-title"></p>
+
+              <div class="chapters-copy-block">
+                <div class="chapters-copy-header">
+                  <span>Paste into your video description</span>
+                  <button type="button" id="chapters-copy-btn" class="btn-copy">Copy</button>
+                </div>
+                <pre id="chapters-formatted-text"></pre>
+              </div>
+
+              <ul class="chapters-list" id="chapters-list"></ul>
+            </div>
+          </section>
+        </main>
       </section>
-    </main>
+    </div>
 
     <footer class="footer">
-      Local pipeline · nothing leaves your machine except the transcript sent to the LLM for clip selection.
+      Local pipeline · nothing leaves your machine except the transcript sent to the LLM.
     </footer>
   </div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/chapters.js"></script>
+  <script src="/static/nav.js"></script>
 </body>
 </html>

@@ -1,7 +1,9 @@
-"""Local web UI — a thin FastAPI "View" over the same controller.run_pipeline()
-the CLI uses. Single-job model (this is a personal local tool, not a
-multi-tenant service): one pipeline run at a time, tracked in an in-memory
-JobState guarded by a lock.
+"""Local web UI — a thin FastAPI "View" over each service's controller
+(controller.run_pipeline for Shorts, chapters_controller.run_chapter_pipeline
+for the Chapter Generator). Single-job-per-service model (this is a personal
+local tool, not a multi-tenant service): each service runs at most one job at
+a time, tracked in its own in-memory JobState guarded by its own lock — so a
+Shorts render and a chapter generation run can proceed independently.
 
 Run with:  python -m src.main --ui   (or: make dev)
 """
@@ -19,7 +21,9 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
+from src.chapters_controller import run_chapter_pipeline
 from src.config import load_settings
 from src.controller import run_pipeline
 from src.exceptions import ShortsGeneratorError
@@ -54,6 +58,32 @@ class JobState:
 _job = JobState()
 _job_lock = threading.Lock()
 
+
+@dataclass
+class ChapterJobState:
+    status: str = "idle"  # idle | running | done | error
+    stage: str = ""
+    message: str = ""
+    video_id: str = ""
+    video_title: str = ""
+    chapters: list = field(default_factory=list)
+    formatted_text: str = ""
+    error: str | None = None
+    started_at: float | None = None
+    finished_at: float | None = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+_chapter_job = ChapterJobState()
+_chapter_job_lock = threading.Lock()
+
+
+class ChapterRunRequest(BaseModel):
+    youtube_url: str
+
+
 try:
     _config = load_settings()
     setup_logging(level=_config.logging.get("level", "INFO"), json_output=bool(_config.logging.get("json", False)))
@@ -73,7 +103,7 @@ def index():
     # always picks up CSS/JS edits during local development — no manual
     # version bumps, and no stale-cache confusion.
     html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
-    for asset in ("style.css", "app.js"):
+    for asset in ("style.css", "app.js", "chapters.js", "nav.js"):
         mtime = int((BASE_DIR / "static" / asset).stat().st_mtime)
         html = html.replace(f"/static/{asset}", f"/static/{asset}?v={mtime}")
     return HTMLResponse(html)
@@ -87,6 +117,8 @@ def api_config_summary():
         "llm_provider": _config.llm.provider if _config else "openai",
         "llm_model": _config.llm.model if _config else "gpt-4o",
         "whisper_model": _config.transcription.model_size if _config else "small.en",
+        "chapters_min": _config.chapters.min_chapters if _config else 3,
+        "chapters_max": _config.chapters.max_chapters if _config else 12,
     }
 
 
@@ -210,3 +242,67 @@ def download(filename: str):
     if not path.is_file() or path.suffix.lower() != ".mp4":
         raise HTTPException(404, "file not found")
     return FileResponse(str(path), media_type="video/mp4", filename=filename)
+
+
+# ---------------------------------------------------------------------------
+# Chapter Generator service — independent job state/lock from the Shorts job
+# above, so a (usually fast) chapter run can proceed while a Shorts render is
+# mid-flight.
+# ---------------------------------------------------------------------------
+
+def _run_chapter_job(youtube_url: str) -> None:
+    def on_progress(stage: str, data: dict) -> None:
+        with _chapter_job_lock:
+            _chapter_job.stage = stage
+            _chapter_job.message = data.get("message", stage)
+
+    try:
+        config = load_settings()
+        result = run_chapter_pipeline(config=config, youtube_url=youtube_url, on_progress=on_progress)
+        with _chapter_job_lock:
+            _chapter_job.status = "done"
+            _chapter_job.video_id = result.video_id
+            _chapter_job.video_title = result.video_title
+            _chapter_job.chapters = result.chapters_json
+            _chapter_job.formatted_text = result.formatted_text
+            _chapter_job.finished_at = time.time()
+            _chapter_job.message = f"Generated {len(result.chapters)} chapter(s)"
+    except ShortsGeneratorError as exc:
+        logger.error("Chapter pipeline failed: %s", exc)
+        with _chapter_job_lock:
+            _chapter_job.status = "error"
+            _chapter_job.error = str(exc)
+            _chapter_job.finished_at = time.time()
+    except Exception as exc:  # noqa: BLE001 - surface unexpected errors to the UI too
+        logger.exception("Unexpected chapter pipeline failure")
+        with _chapter_job_lock:
+            _chapter_job.status = "error"
+            _chapter_job.error = f"Unexpected error: {exc}\n{traceback.format_exc(limit=3)}"
+            _chapter_job.finished_at = time.time()
+
+
+@app.post("/api/chapters/run")
+def api_chapters_run(body: ChapterRunRequest):
+    if _config is None:
+        raise HTTPException(500, "config/settings.yaml could not be loaded")
+
+    if not body.youtube_url or not body.youtube_url.strip():
+        raise HTTPException(400, "youtube_url is required")
+
+    with _chapter_job_lock:
+        if _chapter_job.status == "running":
+            raise HTTPException(409, "A chapter generation run is already in progress")
+        _chapter_job.__init__()  # reset to fresh idle state
+        _chapter_job.status = "running"
+        _chapter_job.started_at = time.time()
+        _chapter_job.message = "Starting..."
+
+    thread = threading.Thread(target=_run_chapter_job, args=(body.youtube_url.strip(),), daemon=True)
+    thread.start()
+    return {"status": "started"}
+
+
+@app.get("/api/chapters/status")
+def api_chapters_status():
+    with _chapter_job_lock:
+        return _chapter_job.to_dict()

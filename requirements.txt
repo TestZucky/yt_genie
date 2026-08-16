@@ -5,6 +5,10 @@ faster-whisper>=1.0.3
 pyyaml>=6.0.1
 python-dotenv>=1.0.1
 
+# Chapter Generator service — YouTube caption/audio fetching
+youtube-transcript-api>=0.6.2
+yt-dlp>=2024.8.6             # fast-moving target; `pip install -U yt-dlp` if downloads start failing
+
 # Media / imaging
 Pillow>=10.3.0
 

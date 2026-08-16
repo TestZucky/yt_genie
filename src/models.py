@@ -61,6 +61,12 @@ class ClipCandidate:
 
 
 @dataclass
+class ChapterCandidate:
+    start_time: float
+    title: str
+
+
+@dataclass
 class MediaInfo:
     path: str
     duration: float

@@ -78,6 +78,21 @@ llm:
   prompt_path: "prompts/clip_selection.txt"
 
 # ---------------------------------------------------------------------------
+# Chapter generation — YouTube URL -> transcript (captions-first, Whisper
+# fallback) -> LLM -> YouTube chapter markers. Reuses llm: above for
+# provider/model/retries (same API keys as clip selection); this block only
+# holds chapter-specific business rules.
+# ---------------------------------------------------------------------------
+chapters:
+  min_chapters: 3               # YouTube requires >= 3 or it won't render chapters at all
+  max_chapters: 12
+  min_chapter_seconds: 10       # YouTube's own minimum chapter length
+  prompt_path: "prompts/chapter_generation.txt"
+  caption_languages:            # preference order tried against youtube-transcript-api
+    - en
+  whisper_fallback_enabled: true  # false = fail fast instead of downloading + transcribing
+
+# ---------------------------------------------------------------------------
 # Video layout (1080x1920 output canvas by default)
 # All measurements are pixels on the OUTPUT canvas unless noted otherwise.
 # ---------------------------------------------------------------------------
