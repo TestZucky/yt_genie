@@ -1,0 +1,188 @@
+# YouTube Shorts Generator — configuration
+# Every value here has a sensible default. Tune freely; nothing requires a code change.
+
+pipeline:
+  num_shorts: 3               # how many Shorts to generate per long video
+  min_clip_seconds: 20
+  max_clip_seconds: 60
+  temp_dir: "temp"
+  output_dir: "output"
+  cleanup_temp_on_success: true
+
+# ---------------------------------------------------------------------------
+# Synchronization: screen.mp4, camera.mp4 and audio.wav are recorded as
+# separate OBS sources and may not start at exactly the same instant.
+# Positive offset = that stream started LATER than the reference (screen) and
+# needs to be delayed less / trimmed more; negative = it started EARLIER.
+# In practice: camera_offset_seconds is added to camera timestamps to align
+# them with the screen timeline. audio_offset_seconds does the same for audio.
+# ---------------------------------------------------------------------------
+sync:
+  camera_offset_seconds: 0.0
+  audio_offset_seconds: 0.0
+
+# ---------------------------------------------------------------------------
+# Transcription (local, offline — faster-whisper)
+# ---------------------------------------------------------------------------
+transcription:
+  provider: "faster_whisper"
+  model_size: "small.en"      # tiny.en | base.en | small.en | medium.en | large-v3
+  device: "auto"               # auto | cpu | cuda
+  compute_type: "auto"         # auto | int8 | float16 | float32
+  language: "en"
+  word_timestamps: true
+  # Vocabulary fed to Whisper as an initial prompt to bias recognition of
+  # technical terms. Add your own stack-specific terms here.
+  vocabulary:
+    - Kafka
+    - Redis
+    - Kubernetes
+    - PostgreSQL
+    - FastAPI
+    - Python
+    - API Gateway
+    - microservices
+    - WebSocket
+    - Docker
+    - AWS
+    - TypeScript
+    - GraphQL
+    - Terraform
+    - nginx
+    - gRPC
+    - CI/CD
+    - Postgres
+    - Redis Streams
+    - JWT
+  # Post-transcription find/replace corrections (case-insensitive, whole word/phrase).
+  # Use this for terms Whisper reliably mangles even with the vocabulary hint above.
+  corrections:
+    "post grey s": "PostgreSQL"
+    "post gres": "PostgreSQL"
+    "fast api": "FastAPI"
+    "cube control": "kubectl"
+    "cuber netes": "Kubernetes"
+    "dock er": "Docker"
+
+# ---------------------------------------------------------------------------
+# LLM clip selection — reads the transcript, never touches the video.
+# provider: "openai" (uses OPENAI_API_KEY) or "anthropic" (uses ANTHROPIC_API_KEY)
+# ---------------------------------------------------------------------------
+llm:
+  provider: "openai"
+  model: "gpt-4o"               # openai: gpt-4o / gpt-4.1 / o4-mini, etc.
+                                 # anthropic: claude-opus-5 / claude-sonnet-5, etc.
+  max_tokens: 8000
+  max_retries: 4
+  retry_base_delay_seconds: 2.0
+  prompt_path: "prompts/clip_selection.txt"
+
+# ---------------------------------------------------------------------------
+# Video layout (1080x1920 output canvas by default)
+# All measurements are pixels on the OUTPUT canvas unless noted otherwise.
+# ---------------------------------------------------------------------------
+layout:
+  output_width: 1080
+  output_height: 1920
+  background_color: "#F5EFE0"   # warm cream; letterbox/pillarbox fill color (no black bars)
+
+  screen:
+    fit_mode: "contain"         # contain (never crops) | cover (crops to fill) | crop
+    box_x: 0
+    box_y: 40
+    box_width: 1080
+    box_height: 1120            # max area allotted; contain-fit video is centered within it
+    # Only used when fit_mode == "crop": a manual crop rect applied to the SOURCE
+    # screen video before scaling (e.g. to zoom into an editor pane). Pixels are
+    # in source-video coordinates. Leave null to disable.
+    crop_x: null
+    crop_y: null
+    crop_width: null
+    crop_height: null
+
+  camera:
+    box_x: 0                    # full-bleed: flush with the left/right/bottom canvas edges
+    box_y: 1160                 # starts immediately below the screen box — no gap
+    box_width: 1080
+    box_height: 760             # box_y + box_height == output_height (touches the bottom)
+    fit_mode: "cover"           # cover (fills the box edge-to-edge, small center-crop, no gaps) |
+                                 # contain (never crops, may leave black bars if aspect doesn't match)
+                                 # Either way: fixed position, no AI face detection/reframing.
+    border_width: 5             # 0 disables the frame. Only fully visible on the top edge (the
+                                 # other 3 sides sit flush against the canvas boundary) — that
+                                 # reads as a clean divider line rather than a "gap".
+    border_color: "#FFFFFF"
+    border_radius: 0            # keep square while the box is flush with the canvas edges —
+                                 # rounding here would mismatch the square video underneath
+
+  captions:
+    position: "top"              # top | below_camera | overlay_camera_bottom | bottom
+    top_offset: 70                # y position when position == "top" — sits in the screen
+                                   # recording's letterboxed black area instead of over content
+    y_offset: 1770                # used when position == "bottom"
+    max_width_px: 980
+    font_path: null              # null = auto-detect a bold system font (see README)
+    font_size: 54
+    font_color: "#FFFFFF"
+    outline_color: "#000000"
+    outline_width: 6
+    background_box: true
+    background_color: "#000000"
+    background_opacity: 0.55
+    max_chars_per_line: 26       # roughly 3-5 words per caption chunk
+    highlight_current_word: false  # true = one PNG per word (slower render, karaoke-style)
+    highlight_color: "#FFD54A"
+
+  branding:
+    enabled: false
+    text: "@yourhandle"
+    position: "top_right"        # top_left | top_right | bottom_left | bottom_right
+    font_size: 32
+    opacity: 0.85
+
+  # "Like, Share & Subscribe" call-to-action, shown for the last few seconds
+  # of every Short. No solid background panel — just the animated text
+  # (gentle pulse + float) floating over the video, centered within the
+  # bottom `height_ratio` portion of the canvas.
+  outro:
+    enabled: false               # "Like, Share & Subscribe" CTA disabled — no overlay text rendered
+    duration_seconds: 5.0        # shown for the final N seconds of the clip
+    min_clip_seconds: 12         # skip the outro entirely on clips shorter than this
+    fade_seconds: 0.4
+    height_ratio: 0.667          # text is vertically centered within this bottom fraction of the canvas
+    icon: ""                     # left blank by default — the system font used for
+                                  # rendering has no color-emoji glyphs, so emoji here
+                                  # show up as broken boxes. Use a plain symbol like
+                                  # "*" or "->" if you want one, not an emoji.
+    text: "Like, Share & Subscribe"
+    text_color: "#FFFFFF"
+    outline_color: "#000000"     # stroke around the text so it stays legible with no background panel
+    outline_width: 6
+    font_size: 64
+    sound_enabled: true          # plays a short synthesized chime when the CTA appears
+    sound_volume: 0.55
+
+# ---------------------------------------------------------------------------
+# Audio processing — applied to the raw narration track before muxing.
+# ---------------------------------------------------------------------------
+audio_processing:
+  denoise_enabled: true         # ffmpeg afftdn — removes steady background/hiss noise
+  volume_gain_db: 10            # raw audio is boosted by this many dB
+  limiter_enabled: true         # caps peaks so the volume boost above can't clip/distort
+
+# ---------------------------------------------------------------------------
+# Encoding
+# ---------------------------------------------------------------------------
+encoding:
+  video_codec: "libx264"
+  preset: "medium"
+  crf: 18
+  audio_codec: "aac"
+  audio_bitrate: "192k"
+  fps: 30
+  pixel_format: "yuv420p"
+  use_hardware_accel: false     # set true to try -c:v h264_videotoolbox on Apple Silicon
+
+logging:
+  level: "INFO"
+  json: false

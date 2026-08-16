@@ -1,0 +1,17 @@
+# Core
+openai>=1.40.0
+anthropic>=0.40.0            # only needed if you switch llm.provider to "anthropic"
+faster-whisper>=1.0.3
+pyyaml>=6.0.1
+python-dotenv>=1.0.1
+
+# Media / imaging
+Pillow>=10.3.0
+
+# CLI / UX
+rich>=13.7.1
+
+# Web UI
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9      # required by FastAPI for file uploads

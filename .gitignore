@@ -1,0 +1,17 @@
+.env
+venv/
+.venv/
+__pycache__/
+*.pyc
+input/*
+!input/.gitkeep
+output/*
+!output/.gitkeep
+temp/*
+!temp/.gitkeep
+*.log
+.DS_Store
+# auto-generated (synthesized chime) — regenerated on first use
+assets/sounds/
+.idea/
+.claude/
