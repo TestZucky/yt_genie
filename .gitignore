@@ -5,6 +5,8 @@ __pycache__/
 *.pyc
 input/*
 !input/.gitkeep
+input_subtitles/*
+!input_subtitles/.gitkeep
 output/*
 !output/.gitkeep
 temp/*

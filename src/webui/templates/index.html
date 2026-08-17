@@ -23,6 +23,11 @@
         <span class="nav-item-icon">🔖</span>
         <span class="nav-item-label">Chapter Generator</span>
       </button>
+
+      <button type="button" class="nav-item" data-view="subtitles">
+        <span class="nav-item-icon">💬</span>
+        <span class="nav-item-label">Subtitle Studio</span>
+      </button>
     </nav>
 
     <div class="view-container">
@@ -164,6 +169,82 @@
           </section>
         </main>
       </section>
+
+      <!-- ================= SUBTITLE STUDIO SERVICE ================= -->
+      <section id="view-subtitles" class="service-view">
+        <header class="view-header">
+          <h1>Subtitle Studio</h1>
+          <p class="muted">Upload any video to burn in styled subtitles — pick the background/text colors, drag the caption box to where you want it, and fix any misheard words before rendering.</p>
+        </header>
+
+        <main class="layout">
+          <!-- LEFT: upload + style panel -->
+          <section class="panel run-panel">
+            <div class="upload-field" id="subtitles-upload-field">
+              <div class="upload-label"><span>Video</span></div>
+              <label class="dropzone" for="subtitles-input" id="subtitles-drop">
+                <span class="dropzone-icon">🎞️</span>
+                <span class="dropzone-text" id="subtitles-filename">Click or drag a video file here</span>
+              </label>
+              <input type="file" id="subtitles-input" accept="video/*" class="sr-only">
+            </div>
+
+            <div id="subtitles-style-panel" class="subtitle-style-panel hidden">
+              <div class="style-row">
+                <label for="subtitles-bg-color">Background color</label>
+                <input type="color" id="subtitles-bg-color" value="#000000">
+              </div>
+              <div class="style-row">
+                <label for="subtitles-text-color">Text color</label>
+                <input type="color" id="subtitles-text-color" value="#ffffff">
+              </div>
+              <div class="style-row">
+                <label for="subtitles-bg-opacity">Background opacity</label>
+                <input type="range" id="subtitles-bg-opacity" min="0" max="1" step="0.05" value="0.65">
+              </div>
+              <div class="style-row">
+                <label for="subtitles-font-size">Font size</label>
+                <input type="range" id="subtitles-font-size" min="24" max="100" step="2" value="54">
+              </div>
+              <p class="upload-hint">Drag the caption box on the preview to reposition it.</p>
+
+              <div class="caption-editor-hint" style="margin-top: 4px;">Fix misheard words — keep the same word count, just correct the text.</div>
+              <textarea id="subtitles-words-text" class="caption-editor-text" rows="4"></textarea>
+
+              <button type="button" id="subtitles-render-btn" class="btn-primary">Render Subtitled Video</button>
+            </div>
+          </section>
+
+          <!-- RIGHT: preview + results -->
+          <section class="panel results-panel">
+            <div id="subtitles-status-block" class="status-block hidden">
+              <div class="status-row">
+                <span id="subtitles-status-spinner" class="spinner"></span>
+                <span id="subtitles-status-message">Idle</span>
+              </div>
+              <div class="status-bar"><div id="subtitles-status-bar-fill" class="status-bar-fill"></div></div>
+            </div>
+
+            <div id="subtitles-error-block" class="error-block hidden"></div>
+
+            <div id="subtitles-empty-state" class="empty-state">
+              <div class="empty-icon">💬</div>
+              <p>Upload a video to position and style its subtitles.</p>
+            </div>
+
+            <div id="subtitles-preview-wrap" class="subtitle-preview-wrap hidden">
+              <video id="subtitles-preview-video" controls preload="metadata"></video>
+              <div id="subtitles-drag-box" class="subtitle-drag-box">Sample Subtitle Text</div>
+            </div>
+
+            <div id="subtitles-result" class="subtitles-result hidden">
+              <p class="subtitles-result-label">Rendered result</p>
+              <video id="subtitles-result-video" controls preload="metadata"></video>
+              <a id="subtitles-download" class="short-card-download" download>Download</a>
+            </div>
+          </section>
+        </main>
+      </section>
     </div>
 
     <footer class="footer">
@@ -173,6 +254,7 @@
 
   <script src="/static/app.js"></script>
   <script src="/static/chapters.js"></script>
+  <script src="/static/subtitles.js"></script>
   <script src="/static/nav.js"></script>
 </body>
 </html>

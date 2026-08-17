@@ -12,12 +12,14 @@ Each line is `[start_seconds -> end_seconds] text`. Timestamps are in seconds fr
 
 ## What makes a good clip
 
-Choose moments that:
-- Make sense on their own, without needing the rest of the video for context
-- Open with a strong hook in the first 1-3 seconds (a surprising claim, a question, a bold statement, or jumping straight into the interesting part)
+Each clip is made of 1 to {max_segments} **segments** — non-contiguous time ranges from the source that get stitched together, in the order you list them, into one continuous Short (hard cut between segments, no dissolve). Use more than one segment whenever it makes the clip land better: e.g. the question/setup at one timestamp and its payoff or answer minutes later, or trimming out a rambling middle section by jumping straight from the setup to the punchline. A single continuous segment is completely fine too when the best moment is already self-contained — don't force a stitch that doesn't earn its place.
+
+Across however many segments you use, the clip as a whole should:
+- Make sense on its own, without needing the rest of the video for context
+- Open with a strong hook in the first 1-3 seconds of its first segment (a surprising claim, a question, a bold statement, or jumping straight into the interesting part)
 - Teach one useful, concrete thing: an insight, comparison, gotcha, technique, or explanation
-- Are between {min_seconds} and {max_seconds} seconds long
-- Have clean start/end points that don't cut off a sentence or thought mid-way
+- Total between {min_seconds} and {max_seconds} seconds across all its segments combined
+- Have clean start/end points on every segment that don't cut off a sentence or thought mid-way, and flow naturally into the next segment when stitched
 - Contain no dead air, false starts, or long pauses
 
 Avoid:
@@ -26,14 +28,15 @@ Avoid:
 - Sections that depend heavily on something explained earlier and won't make sense in isolation
 - Repetitive explanations of something already covered elsewhere in the transcript
 - Filler, rambling, or "um, so, basically" heavy stretches
+- Overlapping segments, or segments out of chronological order, within the same clip
 
-Pick {num_shorts} clips that are genuinely different from each other — different topics, techniques, or angles — rather than three clips that all rehash the same idea. If the video only really contains one or two strong moments, it's fine to return fewer than {num_shorts}; do not force a weak third clip.
+Pick exactly {num_shorts} clips that are genuinely different from each other — different topics, techniques, or angles — rather than clips that all rehash the same idea. Always return {num_shorts} clips: if the video doesn't have {num_shorts} equally strong moments, still choose the best {num_shorts} distinct segments available rather than returning fewer.
 
 ## Output
 
 Call the `select_clips` tool with your selections. For each clip provide:
-- `start_time` / `end_time`: seconds, matching the transcript timestamps as closely as possible. Round to the nearest whole second.
+- `segments`: an array of 1-{max_segments} `{{start_time, end_time}}` objects (seconds, matching the transcript timestamps as closely as possible, rounded to the nearest whole second), listed in chronological/playback order.
 - `title`: a short internal working title (not shown to viewers)
 - `hook`: the specific line or moment (quote it if possible) that makes the opening seconds compelling
-- `reason`: 1-2 sentences on why this clip works as a standalone Short
+- `reason`: 1-2 sentences on why this clip works as a standalone Short, and — if you used more than one segment — why the stitch works
 - `caption_text`: a suggested on-screen title/caption text for the Short itself (under 60 characters), written to make someone stop scrolling. Plain text only — no emoji (the renderer can't display them).

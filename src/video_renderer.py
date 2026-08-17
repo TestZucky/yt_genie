@@ -1,6 +1,10 @@
-"""Rendering stage: trims each source to the selected clip window, composites
+"""Rendering stage: trims each source to the clip's segment(s), composites
 screen + camera + captions + outro CTA into a 1080x1920 canvas, and muxes the
-correctly synchronized audio track — all via a single ffmpeg invocation per Short.
+correctly synchronized audio track — all via a single ffmpeg invocation per
+Short. A clip with more than one segment (non-contiguous source ranges
+stitched together — see ClipCandidate) has each segment independently
+trimmed/composited, then concatenated into one continuous output with a hard
+cut and a quick audio fade at each seam.
 
 Layout (see config/settings.yaml `layout`):
 
@@ -207,6 +211,9 @@ def _ensure_chime_asset() -> str:
     return str(_CHIME_ASSET_PATH)
 
 
+_SEGMENT_AUDIO_FADE_SECONDS = 0.06  # quick fade in/out per segment so hard cuts don't pop
+
+
 def render_clip(
     config: Config,
     clip_index: int,
@@ -227,10 +234,8 @@ def render_clip(
     if duration <= 0:
         raise RenderError(f"Clip {clip_index} has non-positive duration ({duration:.2f}s)")
 
-    screen_seek = max(0.0, clip.start_time)
-    camera_seek = max(0.0, clip.start_time - camera_offset_seconds)
-    if camera_seek < 0:
-        logger.warning("Clip %d: camera seek clamped to 0 (offset overshoots clip start)", clip_index)
+    segments = clip.segments
+    n_segments = len(segments)
 
     args: list[str] = []
     next_input = 0
@@ -242,56 +247,10 @@ def render_clip(
         next_input += 1
         return idx
 
-    # Background canvas
     bg = _to_ffmpeg_color(layout.background_color)
-    canvas_idx = add_input(
-        "-f", "lavfi", "-i", f"color=c={bg}:s={layout.output_width}x{layout.output_height}:d={duration:.3f}"
-    )
-
-    # Screen
-    screen_idx = add_input("-ss", f"{screen_seek:.3f}", "-t", f"{duration:.3f}", "-i", screen_path)
-
-    # Camera
-    camera_idx = add_input("-ss", f"{camera_seek:.3f}", "-t", f"{duration:.3f}", "-i", camera_path)
-
-    # Audio (real file, or silence)
-    if audio_path:
-        audio_seek = max(0.0, clip.start_time - audio_offset_seconds)
-        audio_idx = add_input("-ss", f"{audio_seek:.3f}", "-t", f"{duration:.3f}", "-i", audio_path)
-    else:
-        logger.warning("Clip %d: no audio source available — rendering with silence", clip_index)
-        audio_idx = add_input("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000")
-
-    # Caption cue PNGs, looped as static images.
-    cue_indices = [add_input("-loop", "1", "-i", cue.image_path) for cue in cues]
-
-    branding_path = _render_branding_image(config, temp_dir)
-    branding_idx = add_input("-loop", "1", "-i", branding_path) if branding_path else None
-
-    camera_frame_path = _render_camera_frame(config, temp_dir)
-    camera_frame_idx = add_input("-loop", "1", "-i", camera_frame_path) if camera_frame_path else None
-
-    # Outro "Like & Subscribe" CTA — only if the clip is long enough that it
-    # doesn't dominate the whole thing.
-    outro_cfg = layout.outro
-    outro_start = None
-    outro_idx = None
-    if outro_cfg.get("enabled", True) and duration >= float(outro_cfg.get("min_clip_seconds", 12)):
-        outro_asset = _render_outro_image(config, temp_dir)
-        if outro_asset:
-            outro_path, _outro_w, _outro_h = outro_asset
-            outro_duration = float(outro_cfg.get("duration_seconds", 5.0))
-            outro_start = max(0.0, duration - outro_duration)
-            outro_idx = add_input("-loop", "1", "-i", outro_path)
-
-    chime_idx = None
-    if outro_start is not None and outro_cfg.get("sound_enabled", True):
-        chime_idx = add_input("-i", _ensure_chime_asset())
-
-    # --- video filter graph ---
-    filters: list[str] = []
-
     screen_cfg = layout.screen
+    camera_cfg = layout.camera
+
     crop = None
     if screen_cfg.get("fit_mode") == "crop" and screen_cfg.get("crop_width"):
         crop = (
@@ -304,18 +263,97 @@ def render_clip(
         int(screen_cfg.box_width), int(screen_cfg.box_height),
         layout.background_color, screen_cfg.get("fit_mode", "contain"), crop,
     )
-    filters.append(f"[{screen_idx}:v]{screen_filter}[screen_fit]")
-
-    camera_cfg = layout.camera
     camera_filter = _fit_filter(
         int(camera_cfg.box_width), int(camera_cfg.box_height),
         layout.background_color, camera_cfg.get("fit_mode", "cover"), None,
     )
-    filters.append(f"[{camera_idx}:v]{camera_filter}[cam_fit]")
 
-    filters.append(f"[{canvas_idx}:v][screen_fit]overlay={int(screen_cfg.box_x)}:{int(screen_cfg.box_y)}[v1]")
-    filters.append(f"[v1][cam_fit]overlay={int(camera_cfg.box_x)}:{int(camera_cfg.box_y)}[v2]")
-    current_label = "v2"
+    # --- per-segment trim + composite: each segment becomes one fixed-length
+    # video stream (canvas + screen + camera overlaid), later concatenated
+    # into a single continuous output. Audio is trimmed/faded per segment the
+    # same way, then concatenated separately. A single-segment clip (the
+    # common case) just skips the concat step.
+    filters: list[str] = []
+    seg_video_labels: list[str] = []
+    seg_audio_labels: list[str] = []
+
+    for si, seg in enumerate(segments):
+        seg_dur = seg.duration
+        screen_seek = max(0.0, seg.start_time)
+        camera_seek = max(0.0, seg.start_time - camera_offset_seconds)
+        if camera_seek < 0:
+            logger.warning("Clip %d segment %d: camera seek clamped to 0 (offset overshoots segment start)", clip_index, si)
+
+        canvas_idx = add_input(
+            "-f", "lavfi", "-i", f"color=c={bg}:s={layout.output_width}x{layout.output_height}:d={seg_dur:.3f}"
+        )
+        # -thread_queue_size: with this many simultaneous demuxed/decoded inputs
+        # feeding one complex filter graph, ffmpeg's default packet queue can
+        # fill and deadlock the whole graph rather than just backpressure one
+        # stream — bumping it is the standard fix for exactly that hang.
+        screen_idx = add_input("-thread_queue_size", "1024", "-ss", f"{screen_seek:.3f}", "-t", f"{seg_dur:.3f}", "-i", screen_path)
+        camera_idx = add_input("-thread_queue_size", "1024", "-ss", f"{camera_seek:.3f}", "-t", f"{seg_dur:.3f}", "-i", camera_path)
+
+        filters.append(f"[{screen_idx}:v]{screen_filter}[sf{si}]")
+        filters.append(f"[{camera_idx}:v]{camera_filter}[cf{si}]")
+        filters.append(f"[{canvas_idx}:v][sf{si}]overlay={int(screen_cfg.box_x)}:{int(screen_cfg.box_y)}[cv{si}]")
+        filters.append(f"[cv{si}][cf{si}]overlay={int(camera_cfg.box_x)}:{int(camera_cfg.box_y)}[vseg{si}]")
+        seg_video_labels.append(f"vseg{si}")
+
+        if audio_path:
+            audio_seek = max(0.0, seg.start_time - audio_offset_seconds)
+            audio_idx = add_input("-thread_queue_size", "1024", "-ss", f"{audio_seek:.3f}", "-t", f"{seg_dur:.3f}", "-i", audio_path)
+            fade_d = min(_SEGMENT_AUDIO_FADE_SECONDS, seg_dur / 4)
+            filters.append(
+                f"[{audio_idx}:a]afade=t=in:st=0:d={fade_d:.3f},"
+                f"afade=t=out:st={max(0.0, seg_dur - fade_d):.3f}:d={fade_d:.3f}[aseg{si}]"
+            )
+            seg_audio_labels.append(f"aseg{si}")
+
+    if n_segments > 1:
+        concat_v_in = "".join(f"[{lbl}]" for lbl in seg_video_labels)
+        filters.append(f"{concat_v_in}concat=n={n_segments}:v=1:a=0[vconcat]")
+        current_label = "vconcat"
+    else:
+        current_label = seg_video_labels[0]
+
+    if audio_path:
+        if n_segments > 1:
+            concat_a_in = "".join(f"[{lbl}]" for lbl in seg_audio_labels)
+            filters.append(f"{concat_a_in}concat=n={n_segments}:v=0:a=1[abase]")
+        else:
+            filters.append(f"[{seg_audio_labels[0]}]anull[abase]")
+    else:
+        logger.warning("Clip %d: no audio source available — rendering with silence", clip_index)
+        silence_idx = add_input("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000")
+        filters.append(f"[{silence_idx}:a]anull[abase]")
+
+    # Caption cue PNGs, looped as static images — timed on the stitched
+    # output timeline, so they land correctly regardless of segment count.
+    cue_indices = [add_input("-thread_queue_size", "1024", "-loop", "1", "-i", cue.image_path) for cue in cues]
+
+    branding_path = _render_branding_image(config, temp_dir)
+    branding_idx = add_input("-thread_queue_size", "1024", "-loop", "1", "-i", branding_path) if branding_path else None
+
+    camera_frame_path = _render_camera_frame(config, temp_dir)
+    camera_frame_idx = add_input("-thread_queue_size", "1024", "-loop", "1", "-i", camera_frame_path) if camera_frame_path else None
+
+    # Outro "Like & Subscribe" CTA — only if the clip is long enough that it
+    # doesn't dominate the whole thing.
+    outro_cfg = layout.outro
+    outro_start = None
+    outro_idx = None
+    if outro_cfg.get("enabled", True) and duration >= float(outro_cfg.get("min_clip_seconds", 12)):
+        outro_asset = _render_outro_image(config, temp_dir)
+        if outro_asset:
+            outro_path, _outro_w, _outro_h = outro_asset
+            outro_duration = float(outro_cfg.get("duration_seconds", 5.0))
+            outro_start = max(0.0, duration - outro_duration)
+            outro_idx = add_input("-thread_queue_size", "1024", "-loop", "1", "-i", outro_path)
+
+    chime_idx = None
+    if outro_start is not None and outro_cfg.get("sound_enabled", True):
+        chime_idx = add_input("-thread_queue_size", "1024", "-i", _ensure_chime_asset())
 
     if camera_frame_idx is not None:
         filters.append(
@@ -370,8 +408,8 @@ def render_clip(
     filters.append(f"[{current_label}]fps={fps},format={pixfmt}[vout]")
 
     # --- audio filter graph ---
-    # Direct stream references (e.g. "3:a") and filter-graph labels (e.g.
-    # "[aout]") use different -map syntax, so track which one we ended up with.
+    # "abase" is the already-trimmed/faded/concatenated per-segment audio (or
+    # silence) built earlier, before the caption/branding/outro video overlays.
     audio_cfg = config.audio_processing
     audio_chain = []
     if audio_cfg.get("denoise_enabled", True):
@@ -383,19 +421,16 @@ def render_clip(
         audio_chain.append("alimiter=limit=0.97")
 
     if audio_chain:
-        filters.append(f"[{audio_idx}:a]{','.join(audio_chain)}[aproc]")
+        filters.append(f"[abase]{','.join(audio_chain)}[aproc]")
         audio_map_arg = "[aproc]"
     else:
-        audio_map_arg = f"{audio_idx}:a"
+        audio_map_arg = "[abase]"
 
     if chime_idx is not None:
         delay_ms = int(outro_start * 1000)
         volume = float(outro_cfg.get("sound_volume", 0.55))
         filters.append(f"[{chime_idx}:a]adelay={delay_ms}|{delay_ms},volume={volume}[chime_a]")
-        # audio_map_arg is already bracketed if it's a filter label ("[aproc]"),
-        # but a raw stream ref ("3:a") needs brackets added to use as a pad here.
-        audio_pad = audio_map_arg if audio_map_arg.startswith("[") else f"[{audio_map_arg}]"
-        filters.append(f"{audio_pad}[chime_a]amix=inputs=2:duration=first:dropout_transition=0[aout]")
+        filters.append(f"{audio_map_arg}[chime_a]amix=inputs=2:duration=first:dropout_transition=0[aout]")
         audio_map_arg = "[aout]"
 
     filter_complex = ";".join(filters)

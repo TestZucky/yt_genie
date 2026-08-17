@@ -36,6 +36,15 @@ class PipelineResult:
     output_paths: list[str]
     failed_clips: list[dict] = field(default_factory=list)
     clips_json_path: str = ""
+    # Render context, kept so a caller (e.g. the web UI) can re-render a single
+    # clip later — e.g. after the user corrects a misheard caption word.
+    transcript: Transcript | None = None
+    screen_path: str = ""
+    camera_path: str = ""
+    resolved_audio_path: str | None = None
+    camera_offset_seconds: float = 0.0
+    audio_offset_seconds: float = 0.0
+    temp_dir: str = ""
 
 
 def _noop_progress(_stage: str, _data: dict) -> None:
@@ -141,7 +150,7 @@ def run_pipeline(
 
     on_progress("selecting_clips", {"message": "Asking Claude to select the strongest clips"})
     clips = select_clips(config, transcript, source_duration=sync_plan.usable_duration)
-    on_progress("clips_selected", {"message": f"Selected {len(clips)} clip(s)", "clips": [dataclasses.asdict(c) for c in clips]})
+    on_progress("clips_selected", {"message": f"Selected {len(clips)} clip(s)", "clips": [c.to_dict() for c in clips]})
 
     out_dir = Path(output_dir or config.pipeline.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -154,8 +163,7 @@ def run_pipeline(
     for i, clip in enumerate(clips, start=1):
         on_progress("rendering", {"message": f"Rendering short {i}/{len(clips)}: {clip.title}", "index": i})
         try:
-            words = transcript.words_in_range(clip.start_time, clip.end_time)
-            cues = generate_caption_cues(words, clip.start_time, clip.end_time, config, temp_dir, clip_index=i)
+            cues = generate_caption_cues(clip, transcript, config, temp_dir, clip_index=i)
 
             output_path = str(out_dir / f"short_{i:02d}.mp4")
             render_clip(
@@ -190,7 +198,7 @@ def run_pipeline(
         "source": {"screen": screen_path, "camera": camera_path, "audio": audio_path},
         "elapsed_seconds": round(time.time() - started_at, 1),
         "clips": [
-            {**dataclasses.asdict(clip), "output_path": output_path}
+            {**clip.to_dict(), "output_path": output_path}
             for clip, output_path in rendered
         ],
         "failed_clips": failed_clips,
@@ -216,4 +224,11 @@ def run_pipeline(
         output_paths=output_paths,
         failed_clips=failed_clips,
         clips_json_path=str(clips_json_path),
+        transcript=transcript,
+        screen_path=screen_path,
+        camera_path=camera_path,
+        resolved_audio_path=resolved_audio_path,
+        camera_offset_seconds=camera_offset,
+        audio_offset_seconds=effective_audio_offset,
+        temp_dir=str(temp_dir),
     )

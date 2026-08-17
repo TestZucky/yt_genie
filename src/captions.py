@@ -25,7 +25,7 @@ from PIL import Image, ImageDraw, ImageFont
 from src.config import Config
 from src.exceptions import CaptionGenerationError
 from src.logging_setup import get_logger
-from src.models import Word
+from src.models import ClipCandidate, Transcript, Word
 
 logger = get_logger("captions")
 
@@ -213,63 +213,77 @@ def _compute_anchor(config: Config, image_width: int, image_height: int) -> tupl
 
 
 def generate_caption_cues(
-    words: list[Word],
-    clip_start: float,
-    clip_end: float,
+    clip: ClipCandidate,
+    transcript: Transcript,
     config: Config,
     temp_dir: Path,
     clip_index: int,
 ) -> list[CaptionCue]:
-    """words are absolute-timeline Word objects; clip_start/clip_end define the
-    clip window. Returned cues have times relative to the clip (0-based).
+    """Builds caption cues for every segment of `clip`, timed onto the
+    stitched OUTPUT timeline the renderer will produce — segment 0 occupies
+    [0, seg0.duration), segment 1 occupies [seg0.duration, seg0.duration +
+    seg1.duration), and so on. Words are looked up per-segment (via
+    `transcript.words_in_range`) so a chunk never bridges across a hard cut
+    between segments.
     """
     ccfg = config.layout.captions
-    if not words:
-        logger.warning("No words found in clip window [%.1f, %.1f] — no captions will be rendered", clip_start, clip_end)
-        return []
-
     font = resolve_font(ccfg.get("font_path"), int(ccfg.get("font_size", 54)))
     max_width_px = int(ccfg.get("max_width_px", 980))
 
     caption_dir = temp_dir / f"captions_{clip_index}"
     caption_dir.mkdir(parents=True, exist_ok=True)
 
-    chunks = _chunk_words(words, int(ccfg.get("max_chars_per_line", 26)))
-
     highlight_mode = bool(ccfg.get("highlight_current_word", False))
     cues: list[CaptionCue] = []
     cue_counter = 0
-    for chunk_idx, chunk in enumerate(chunks):
-        chunk_words = [w for w in chunk if w.text.strip()]
-        if not chunk_words:
+    output_offset = 0.0
+
+    for seg_idx, seg in enumerate(clip.segments):
+        words = transcript.words_in_range(seg.start_time, seg.end_time)
+        if not words:
+            logger.warning(
+                "No words found in clip %d segment %d [%.1f, %.1f] — no captions for this segment",
+                clip_index, seg_idx, seg.start_time, seg.end_time,
+            )
+            output_offset += seg.duration
             continue
-        text = " ".join(w.text.strip() for w in chunk_words)
 
-        # highlight_index values to render: [None] for a single plain cue per
-        # chunk, or one per-word index when karaoke-style highlighting is on.
-        highlight_indices: list[int | None] = list(range(len(chunk_words))) if highlight_mode else [None]
+        chunks = _chunk_words(words, int(ccfg.get("max_chars_per_line", 26)))
 
-        for highlight_index in highlight_indices:
-            try:
-                img = _render_cue_image(text, ccfg, font, max_width_px, highlight_index=highlight_index)
-            except Exception as exc:
-                raise CaptionGenerationError(f"Failed to render caption cue {cue_counter} ('{text}'): {exc}") from exc
+        for chunk in chunks:
+            chunk_words = [w for w in chunk if w.text.strip()]
+            if not chunk_words:
+                continue
+            text = " ".join(w.text.strip() for w in chunk_words)
 
-            image_path = caption_dir / f"cue_{cue_counter:03d}.png"
-            img.save(image_path)
-            x, y = _compute_anchor(config, img.width, img.height)
+            # highlight_index values to render: [None] for a single plain cue per
+            # chunk, or one per-word index when karaoke-style highlighting is on.
+            highlight_indices: list[int | None] = list(range(len(chunk_words))) if highlight_mode else [None]
 
-            if highlight_index is None:
-                cue_start = chunk_words[0].start
-                cue_end = chunk_words[-1].end
-            else:
-                cue_start = chunk_words[highlight_index].start
-                cue_end = chunk_words[highlight_index].end
+            for highlight_index in highlight_indices:
+                try:
+                    img = _render_cue_image(text, ccfg, font, max_width_px, highlight_index=highlight_index)
+                except Exception as exc:
+                    raise CaptionGenerationError(f"Failed to render caption cue {cue_counter} ('{text}'): {exc}") from exc
 
-            start = max(0.0, cue_start - clip_start)
-            end = max(start + 0.05, min(cue_end - clip_start, clip_end - clip_start))
-            cues.append(CaptionCue(start=start, end=end, image_path=str(image_path), x=x, y=y))
-            cue_counter += 1
+                image_path = caption_dir / f"cue_{cue_counter:03d}.png"
+                img.save(image_path)
+                x, y = _compute_anchor(config, img.width, img.height)
 
-    logger.info("Generated %d caption cue(s) for clip %d", len(cues), clip_index)
+                if highlight_index is None:
+                    cue_src_start = chunk_words[0].start
+                    cue_src_end = chunk_words[-1].end
+                else:
+                    cue_src_start = chunk_words[highlight_index].start
+                    cue_src_end = chunk_words[highlight_index].end
+
+                start = output_offset + max(0.0, cue_src_start - seg.start_time)
+                end = output_offset + max(0.0, min(cue_src_end - seg.start_time, seg.duration))
+                end = max(end, start + 0.05)
+                cues.append(CaptionCue(start=start, end=end, image_path=str(image_path), x=x, y=y))
+                cue_counter += 1
+
+        output_offset += seg.duration
+
+    logger.info("Generated %d caption cue(s) for clip %d across %d segment(s)", len(cues), clip_index, len(clip.segments))
     return cues

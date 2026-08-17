@@ -24,9 +24,19 @@ from pathlib import Path
 from src.config import Config, get_api_key
 from src.exceptions import ClipSelectionError, ClipValidationError, MalformedLLMResponseError
 from src.logging_setup import get_logger
-from src.models import ClipCandidate, Transcript
+from src.models import ClipCandidate, ClipSegment, Transcript
 
 logger = get_logger("clip_selection")
+
+_SEGMENT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "start_time": {"type": "number", "description": "Segment start, in seconds from video start."},
+        "end_time": {"type": "number", "description": "Segment end, in seconds from video start."},
+    },
+    "required": ["start_time", "end_time"],
+    "additionalProperties": False,
+}
 
 _CLIPS_ARRAY_SCHEMA = {
     "type": "array",
@@ -34,14 +44,21 @@ _CLIPS_ARRAY_SCHEMA = {
     "items": {
         "type": "object",
         "properties": {
-            "start_time": {"type": "number", "description": "Clip start, in seconds from video start."},
-            "end_time": {"type": "number", "description": "Clip end, in seconds from video start."},
+            "segments": {
+                "type": "array",
+                "minItems": 1,
+                "items": _SEGMENT_SCHEMA,
+                "description": (
+                    "1 or more non-contiguous time ranges from the source, stitched together in "
+                    "the order listed (hard cut between them) into one continuous Short."
+                ),
+            },
             "title": {"type": "string"},
             "hook": {"type": "string"},
             "reason": {"type": "string"},
             "caption_text": {"type": "string"},
         },
-        "required": ["start_time", "end_time", "title", "hook", "reason", "caption_text"],
+        "required": ["segments", "title", "hook", "reason", "caption_text"],
         "additionalProperties": False,
     },
 }
@@ -56,7 +73,9 @@ def _load_prompt_template(prompt_path: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _render_prompt(template: str, transcript: Transcript, num_shorts: int, min_seconds: int, max_seconds: int) -> str:
+def _render_prompt(
+    template: str, transcript: Transcript, num_shorts: int, min_seconds: int, max_seconds: int, max_segments: int
+) -> str:
     return template.format(
         num_shorts=num_shorts,
         duration_seconds=transcript.duration,
@@ -64,6 +83,7 @@ def _render_prompt(template: str, transcript: Transcript, num_shorts: int, min_s
         transcript=transcript.as_timestamped_text(),
         min_seconds=min_seconds,
         max_seconds=max_seconds,
+        max_segments=max_segments,
     )
 
 
@@ -172,40 +192,87 @@ def _is_retryable(exc: Exception) -> bool:
     return isinstance(status_code, int) and status_code >= 500
 
 
+def _segments_overlap(a: ClipSegment, b: ClipSegment) -> bool:
+    return a.start_time < b.end_time and b.start_time < a.end_time
+
+
+def _parse_segments(raw_segments: object, source_duration: float, max_segments: int, clip_index: int) -> list[ClipSegment]:
+    if not isinstance(raw_segments, list) or not raw_segments:
+        logger.warning("Skipping clip %d: no segments", clip_index)
+        return []
+
+    segments: list[ClipSegment] = []
+    for raw_seg in raw_segments[:max_segments]:
+        try:
+            start = float(raw_seg["start_time"])
+            end = float(raw_seg["end_time"])
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.warning("Clip %d: skipping malformed segment (%s)", clip_index, exc)
+            continue
+        if end <= start:
+            logger.warning("Clip %d: skipping segment with end_time (%.1f) <= start_time (%.1f)", clip_index, end, start)
+            continue
+        if start < 0 or end > source_duration:
+            logger.warning(
+                "Clip %d: skipping segment [%.1f, %.1f] outside source duration (%.1fs)",
+                clip_index, start, end, source_duration,
+            )
+            continue
+
+        seg = ClipSegment(start_time=round(start, 2), end_time=round(end, 2))
+        # Drop segments that overlap one already accepted *within this same clip*.
+        if any(_segments_overlap(seg, kept) for kept in segments):
+            logger.warning("Clip %d: dropping segment [%.1f, %.1f] — overlaps another segment in the same clip", clip_index, seg.start_time, seg.end_time)
+            continue
+        segments.append(seg)
+
+    return segments
+
+
+def _trim_to_max_seconds(segments: list[ClipSegment], max_seconds: float) -> list[ClipSegment]:
+    total = sum(seg.duration for seg in segments)
+    if total <= max_seconds:
+        return segments
+
+    excess = total - max_seconds
+    trimmed = list(segments)
+    while excess > 1e-6 and trimmed:
+        last = trimmed[-1]
+        if last.duration <= excess:
+            excess -= last.duration
+            trimmed.pop()
+        else:
+            trimmed[-1] = ClipSegment(start_time=last.start_time, end_time=round(last.end_time - excess, 2))
+            excess = 0.0
+    return trimmed
+
+
 def validate_and_build_clips(
     raw_clips: list[dict],
     source_duration: float,
     min_seconds: float,
     max_seconds: float,
     max_clips: int,
+    max_segments: int,
 ) -> list[ClipCandidate]:
     candidates: list[ClipCandidate] = []
     for i, raw in enumerate(raw_clips):
-        try:
-            start = float(raw["start_time"])
-            end = float(raw["end_time"])
-        except (KeyError, TypeError, ValueError) as exc:
-            logger.warning("Skipping clip %d: invalid timestamps (%s)", i, exc)
+        segments = _parse_segments(raw.get("segments"), source_duration, max_segments, i)
+        if not segments:
             continue
 
-        if end <= start:
-            logger.warning("Skipping clip %d: end_time (%.1f) <= start_time (%.1f)", i, end, start)
-            continue
-        if start < 0 or end > source_duration:
-            logger.warning(
-                "Skipping clip %d: [%.1f, %.1f] falls outside source duration (%.1fs)",
-                i, start, end, source_duration,
-            )
-            continue
-
-        duration = end - start
-        if duration < min_seconds * 0.6:
+        total_duration = sum(seg.duration for seg in segments)
+        if total_duration < min_seconds * 0.6:
             # Hard floor well below the target minimum — anything this short is
             # almost certainly a bad cut rather than a stylistic choice.
-            logger.warning("Skipping clip %d: too short (%.1fs)", i, duration)
+            logger.warning("Skipping clip %d: too short (%.1fs total)", i, total_duration)
             continue
-        if duration > max_seconds * 1.5:
-            logger.warning("Skipping clip %d: too long (%.1fs)", i, duration)
+        if total_duration > max_seconds:
+            # Trim rather than drop — a slightly-over LLM guess shouldn't cost
+            # us an entire clip slot when max_seconds is a hard requirement.
+            logger.info("Clip %d: trimming from %.1fs to %.1fs total (max_clip_seconds)", i, total_duration, max_seconds)
+            segments = _trim_to_max_seconds(segments, max_seconds)
+        if not segments:
             continue
 
         title = str(raw.get("title", "")).strip() or f"Clip {i + 1}"
@@ -215,8 +282,7 @@ def validate_and_build_clips(
 
         candidates.append(
             ClipCandidate(
-                start_time=round(start, 2),
-                end_time=round(end, 2),
+                segments=segments,
                 title=title,
                 hook=hook,
                 reason=reason,
@@ -230,14 +296,17 @@ def validate_and_build_clips(
             "correspond to the actual source video."
         )
 
-    # Drop overlapping clips (keep the first/earlier one), then cap to max_clips.
+    # Drop clips whose segments overlap footage already claimed by an earlier
+    # (kept) clip, so no two Shorts reuse the same source footage. Then cap to max_clips.
     candidates.sort(key=lambda c: c.start_time)
     deduped: list[ClipCandidate] = []
+    used_segments: list[ClipSegment] = []
     for c in candidates:
-        if deduped and c.start_time < deduped[-1].end_time:
-            logger.warning("Dropping clip '%s' — overlaps previous clip", c.title)
+        if any(_segments_overlap(seg, used) for seg in c.segments for used in used_segments):
+            logger.warning("Dropping clip '%s' — a segment overlaps footage used by another clip", c.title)
             continue
         deduped.append(c)
+        used_segments.extend(c.segments)
 
     return deduped[:max_clips]
 
@@ -254,6 +323,8 @@ def select_clips(config: Config, transcript: Transcript, source_duration: float)
             f"Supported: {', '.join(_PROVIDERS)}"
         )
 
+    max_segments = int(pcfg.get("max_segments_per_clip", 3))
+
     template = _load_prompt_template(llmcfg.get("prompt_path", "prompts/clip_selection.txt"))
     prompt = _render_prompt(
         template,
@@ -261,12 +332,14 @@ def select_clips(config: Config, transcript: Transcript, source_duration: float)
         num_shorts=pcfg.num_shorts,
         min_seconds=pcfg.min_clip_seconds,
         max_seconds=pcfg.max_clip_seconds,
+        max_segments=max_segments,
     )
 
     max_retries = int(llmcfg.get("max_retries", 4))
     base_delay = float(llmcfg.get("retry_base_delay_seconds", 2.0))
 
     last_error: Exception | None = None
+    best_clips: list[ClipCandidate] = []
     for attempt in range(1, max_retries + 1):
         try:
             raw_clips = request_fn(config, prompt)
@@ -276,7 +349,20 @@ def select_clips(config: Config, transcript: Transcript, source_duration: float)
                 min_seconds=pcfg.min_clip_seconds,
                 max_seconds=pcfg.max_clip_seconds,
                 max_clips=pcfg.num_shorts,
+                max_segments=max_segments,
             )
+            if len(clips) > len(best_clips):
+                best_clips = clips
+
+            if len(clips) < pcfg.num_shorts and attempt < max_retries:
+                delay = base_delay * (2 ** (attempt - 1))
+                logger.warning(
+                    "%s returned only %d/%d valid clip(s) on attempt %d/%d — retrying for a full set",
+                    provider_name, len(clips), pcfg.num_shorts, attempt, max_retries,
+                )
+                time.sleep(delay)
+                continue
+
             logger.info("%s selected %d valid clip(s) on attempt %d", provider_name, len(clips), attempt)
             return clips
 
@@ -300,6 +386,13 @@ def select_clips(config: Config, transcript: Transcript, source_duration: float)
                 provider_name, attempt, max_retries, exc, delay,
             )
             time.sleep(delay)
+
+    if best_clips:
+        logger.warning(
+            "Only found %d/%d valid clip(s) after %d attempts — returning the best set found instead of failing outright.",
+            len(best_clips), pcfg.num_shorts, max_retries,
+        )
+        return best_clips
 
     raise ClipSelectionError(
         f"Clip selection failed after {max_retries} attempts. Last error: {last_error}"

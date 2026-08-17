@@ -4,7 +4,10 @@
 pipeline:
   num_shorts: 3               # how many Shorts to generate per long video
   min_clip_seconds: 20
-  max_clip_seconds: 60
+  max_clip_seconds: 60        # total duration budget per Short, across all its segments
+  max_segments_per_clip: 3    # a Short may stitch together up to this many non-contiguous
+                               # moments from the source (e.g. a hook + its payoff later on)
+                               # instead of always being one continuous take
   temp_dir: "temp"
   output_dir: "output"
   cleanup_temp_on_success: true

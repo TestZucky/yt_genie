@@ -106,17 +106,28 @@ function renderResults(job) {
     const outputPath = job.output_paths[i];
     if (!outputPath) return;
     const filename = outputPath.split("/").pop();
+    const clipIndex = i + 1;
 
     const card = document.createElement("div");
     card.className = "short-card";
     card.innerHTML = `
       <video controls preload="metadata" src="/outputs/${filename}"></video>
       <div class="short-card-body">
-        <p class="short-card-title">${escapeHtml(clip.title || `Short ${i + 1}`)}</p>
+        <p class="short-card-title">${escapeHtml(clip.title || `Short ${clipIndex}`)}</p>
         <p class="short-card-hook">${escapeHtml(clip.hook || clip.reason || "")}</p>
         <div class="short-card-meta">
-          <span>${Math.round(clip.end_time - clip.start_time)}s</span>
+          <span>${Math.round(clip.duration)}s</span>
           <a class="short-card-download" href="/download/${filename}" download>Download</a>
+          <button type="button" class="btn-edit-captions" data-clip="${clipIndex}">Edit captions</button>
+        </div>
+        <div class="caption-editor hidden" data-clip-editor="${clipIndex}">
+          <p class="caption-editor-hint">Fix misheard words — keep the same word count, just correct the text.</p>
+          <textarea class="caption-editor-text" rows="3"></textarea>
+          <div class="caption-editor-actions">
+            <button type="button" class="btn-secondary btn-cancel-captions">Cancel</button>
+            <button type="button" class="btn-primary btn-save-captions">Save &amp; re-render</button>
+          </div>
+          <p class="caption-editor-status"></p>
         </div>
       </div>
     `;
@@ -130,6 +141,84 @@ function renderResults(job) {
       job.failed_clips.map((f) => `#${f.index} ${f.title} (${f.error})`).join("; ");
     resultsGrid.appendChild(note);
   }
+
+  wireCaptionEditors();
+}
+
+function wireCaptionEditors() {
+  resultsGrid.querySelectorAll(".btn-edit-captions").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const clipIndex = btn.dataset.clip;
+      const panel = resultsGrid.querySelector(`[data-clip-editor="${clipIndex}"]`);
+      const textarea = panel.querySelector(".caption-editor-text");
+      const status = panel.querySelector(".caption-editor-status");
+      const opening = panel.classList.contains("hidden");
+      panel.classList.toggle("hidden");
+      if (!opening) return;
+
+      status.textContent = "";
+      if (!textarea.dataset.loaded) {
+        textarea.disabled = true;
+        status.textContent = "Loading words…";
+        try {
+          const res = await fetch(`/api/clips/${clipIndex}/words`);
+          if (!res.ok) throw new Error(`Request failed (${res.status})`);
+          const data = await res.json();
+          textarea.value = data.words.join(" ");
+          textarea.dataset.loaded = "1";
+          textarea.dataset.originalCount = String(data.words.length);
+          status.textContent = "";
+        } catch (err) {
+          status.textContent = `Couldn't load words for this clip: ${err.message}`;
+        } finally {
+          textarea.disabled = false;
+        }
+      }
+    });
+  });
+
+  resultsGrid.querySelectorAll(".btn-cancel-captions").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      btn.closest(".caption-editor").classList.add("hidden");
+    });
+  });
+
+  resultsGrid.querySelectorAll(".btn-save-captions").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const panel = btn.closest(".caption-editor");
+      const clipIndex = panel.dataset.clipEditor;
+      const textarea = panel.querySelector(".caption-editor-text");
+      const status = panel.querySelector(".caption-editor-status");
+
+      const words = textarea.value.trim().split(/\s+/).filter(Boolean);
+      const expected = Number(textarea.dataset.originalCount);
+      if (words.length !== expected) {
+        status.textContent = `Word count changed (${words.length} vs original ${expected}) — edit words in place, don't add or remove any.`;
+        return;
+      }
+
+      btn.disabled = true;
+      status.textContent = "Re-rendering… this re-encodes the clip, so it can take a minute.";
+      try {
+        const res = await fetch(`/api/clips/${clipIndex}/captions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ words }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.detail || `Request failed (${res.status})`);
+
+        status.textContent = "Done — video updated.";
+        const video = panel.closest(".short-card").querySelector("video");
+        video.src = `/outputs/${body.output_filename}?t=${body.cache_bust}`;
+        video.load();
+      } catch (err) {
+        status.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
 function escapeHtml(str) {

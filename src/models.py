@@ -5,7 +5,7 @@ out without touching these shapes.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass
@@ -47,17 +47,52 @@ class Transcript:
 
 
 @dataclass
-class ClipCandidate:
+class ClipSegment:
     start_time: float
     end_time: float
+
+    @property
+    def duration(self) -> float:
+        return self.end_time - self.start_time
+
+
+@dataclass
+class ClipCandidate:
+    """One Short. Usually a single continuous window, but may stitch together
+    up to a few non-contiguous `segments` from the source (e.g. a hook early
+    in the video + its payoff much later) so a Short can tell a complete
+    story instead of being locked to one unbroken take.
+    """
+
+    segments: list[ClipSegment]
     title: str
     hook: str
     reason: str
     caption_text: str
 
     @property
+    def start_time(self) -> float:
+        return self.segments[0].start_time
+
+    @property
+    def end_time(self) -> float:
+        return self.segments[-1].end_time
+
+    @property
     def duration(self) -> float:
-        return self.end_time - self.start_time
+        return sum(seg.duration for seg in self.segments)
+
+    def to_dict(self) -> dict:
+        """dataclasses.asdict() only covers `segments` (its actual field) —
+        this adds the derived start_time/end_time/duration too, since callers
+        that serialize a clip for the UI or clips.json want those directly.
+        """
+        return {
+            **asdict(self),
+            "start_time": self.start_time,
+            "end_time": self.end_time,
+            "duration": self.duration,
+        }
 
 
 @dataclass
