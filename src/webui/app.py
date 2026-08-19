@@ -27,11 +27,12 @@ from src.captions import generate_caption_cues
 from src.chapters_controller import run_chapter_pipeline
 from src.config import load_settings
 from src.controller import run_pipeline
-from src.exceptions import ShortsGeneratorError
+from src.exceptions import InputValidationError, ShortsGeneratorError
 from src.logging_setup import get_logger, setup_logging
 from src.subtitle_controller import render as render_subtitled_video
 from src.subtitle_controller import transcribe_video
-from src.subtitle_studio import DEFAULT_STYLE
+from src.subtitle_studio import DEFAULT_STYLE, apply_word_corrections
+from src.word_alignment import apply_clip_word_corrections
 from src.video_renderer import render_clip
 
 logger = get_logger("webui")
@@ -314,25 +315,20 @@ class CaptionCorrectionRequest(BaseModel):
 @app.post("/api/clips/{index}/captions")
 def api_clip_captions(index: int, body: CaptionCorrectionRequest):
     """Re-renders a single already-generated Short with corrected caption
-    text. Word count must stay the same — timings come from the original
-    transcription, so this only fixes what a word *says*, not when it's said.
+    text. The edited words are diff-aligned onto the clip's transcribed
+    timings (see word_alignment.py), so the correction may add or remove
+    words — not just fix what a word says.
     """
     with _last_run_lock:
         ctx, clip = _get_run_clip(index)
         transcript = ctx["transcript"]
-        words = _words_for_clip(transcript, clip)
 
-        if len(body.words) != len(words):
-            raise HTTPException(
-                400,
-                f"Expected {len(words)} word(s) to match the original timing, got {len(body.words)}. "
-                "Edit words in place — don't add or remove any.",
+        try:
+            apply_clip_word_corrections(
+                transcript, [(s.start_time, s.end_time) for s in clip.segments], body.words
             )
-
-        for text, word in zip(body.words, words):
-            cleaned = text.strip()
-            if cleaned:
-                word.text = cleaned
+        except InputValidationError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
         config = ctx["config"]
         temp_dir = Path(ctx["temp_dir"])
@@ -576,22 +572,16 @@ def _run_subtitle_render(words: list[str], style_overrides: dict) -> None:
             _subtitle_job.finished_at = time.time()
         return
 
-    transcript = ctx["transcript"]
-    all_words = transcript.words()
-    if len(words) != len(all_words):
+    try:
+        # Diff-align the (freely edited) word list onto the pristine
+        # transcription's timings — corrections may add or remove words.
+        transcript = apply_word_corrections(ctx["transcript"], words)
+    except ShortsGeneratorError as exc:
         with _subtitle_job_lock:
             _subtitle_job.status = "error"
-            _subtitle_job.error = (
-                f"Expected {len(all_words)} word(s) to match the original timing, got {len(words)}. "
-                "Edit words in place — don't add or remove any."
-            )
+            _subtitle_job.error = str(exc)
             _subtitle_job.finished_at = time.time()
         return
-
-    for text, word in zip(words, all_words):
-        cleaned = text.strip()
-        if cleaned:
-            word.text = cleaned
 
     try:
         video_path = ctx["video_path"]

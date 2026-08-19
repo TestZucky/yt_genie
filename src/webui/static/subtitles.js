@@ -30,7 +30,6 @@ const subtitlesDownload = document.getElementById("subtitles-download");
 
 let subtitlesPollHandle = null;
 let subtitlesPosition = { xPct: 0.5, yPct: 0.82 };
-let subtitlesOriginalWordCount = 0;
 let subtitlesDragging = false;
 
 // --- Upload dropzone ---
@@ -170,7 +169,6 @@ function renderSubtitlesReady(job) {
 
   if (!subtitlesWordsText.dataset.loaded) {
     subtitlesWordsText.value = (job.words || []).map((w) => w.text).join(" ");
-    subtitlesOriginalWordCount = (job.words || []).length;
     subtitlesWordsText.dataset.loaded = "1";
   }
 }
@@ -187,10 +185,8 @@ subtitlesRenderBtn.addEventListener("click", async () => {
   clearSubtitlesError();
 
   const words = subtitlesWordsText.value.trim().split(/\s+/).filter(Boolean);
-  if (subtitlesOriginalWordCount && words.length !== subtitlesOriginalWordCount) {
-    showSubtitlesError(
-      `Word count changed (${words.length} vs original ${subtitlesOriginalWordCount}) — edit words in place, don't add or remove any.`
-    );
+  if (!words.length) {
+    showSubtitlesError("Subtitle text is empty — type the words to burn in.");
     return;
   }
 

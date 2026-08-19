@@ -20,8 +20,9 @@ from src.captions import _chunk_words, _render_cue_image, resolve_font  # reuse 
 from src.config import Config
 from src.exceptions import CaptionGenerationError
 from src.logging_setup import get_logger
-from src.models import Transcript
+from src.models import Transcript, TranscriptSegment
 from src.utils.ffmpeg_utils import run_ffmpeg
+from src.word_alignment import align_word_corrections
 
 logger = get_logger("subtitle_studio")
 
@@ -69,6 +70,19 @@ def normalize_style(overrides: dict | None) -> dict:
     style["x_pct"] = max(0.0, min(1.0, float(style["x_pct"])))
     style["y_pct"] = max(0.0, min(1.0, float(style["y_pct"])))
     return style
+
+
+def apply_word_corrections(transcript: Transcript, edited_words: list[str]) -> Transcript:
+    """Builds a new transcript whose text is `edited_words` but whose timings
+    come from `transcript` — diff-aligned, so the counts need not match (see
+    word_alignment.py). `transcript` itself is not mutated, so repeated
+    corrections always re-align against the pristine transcription.
+    """
+    out = align_word_corrections(transcript.words(), edited_words)
+    segment = TranscriptSegment(
+        text=" ".join(w.text for w in out), start=out[0].start, end=out[-1].end, words=out
+    )
+    return Transcript(segments=[segment], language=transcript.language, duration=transcript.duration)
 
 
 def generate_cues(transcript: Transcript, style: dict, video_width: int, video_height: int, temp_dir: Path) -> list[SubtitleCue]:

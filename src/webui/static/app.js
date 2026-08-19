@@ -121,7 +121,7 @@ function renderResults(job) {
           <button type="button" class="btn-edit-captions" data-clip="${clipIndex}">Edit captions</button>
         </div>
         <div class="caption-editor hidden" data-clip-editor="${clipIndex}">
-          <p class="caption-editor-hint">Fix misheard words — keep the same word count, just correct the text.</p>
+          <p class="caption-editor-hint">Fix misheard words — edit freely; timing follows the words you keep.</p>
           <textarea class="caption-editor-text" rows="3"></textarea>
           <div class="caption-editor-actions">
             <button type="button" class="btn-secondary btn-cancel-captions">Cancel</button>
@@ -166,7 +166,6 @@ function wireCaptionEditors() {
           const data = await res.json();
           textarea.value = data.words.join(" ");
           textarea.dataset.loaded = "1";
-          textarea.dataset.originalCount = String(data.words.length);
           status.textContent = "";
         } catch (err) {
           status.textContent = `Couldn't load words for this clip: ${err.message}`;
@@ -191,9 +190,8 @@ function wireCaptionEditors() {
       const status = panel.querySelector(".caption-editor-status");
 
       const words = textarea.value.trim().split(/\s+/).filter(Boolean);
-      const expected = Number(textarea.dataset.originalCount);
-      if (words.length !== expected) {
-        status.textContent = `Word count changed (${words.length} vs original ${expected}) — edit words in place, don't add or remove any.`;
+      if (!words.length) {
+        status.textContent = "Caption text is empty — type the words to render.";
         return;
       }
 
